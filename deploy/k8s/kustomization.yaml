@@ -12,4 +12,4 @@ configMapGenerator:
 images:
   - name: ghcr.io/bry-guy/openshell-oauth-middleware
     # Set by .github/workflows/publish.yml.
-    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+    digest: sha256:6ebdc5e05f01a242038bedec0bbcbd99a704f07c7afcb8a06a06bea8ac7e3ddb
