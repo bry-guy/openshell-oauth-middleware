@@ -1,0 +1,15 @@
+# bry-guy's selfhost deployment, synced by Argo CD (bry-guy/infra selfhost/platform/pi-workspaced). Its TLS key pair,
+# the gateway's JWT public key, the OpenShell client config and the network policy are platform-owned there.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: pi-workspaced
+resources:
+  - middleware.yaml
+configMapGenerator:
+  - name: pi-oauth-middleware-logins
+    files:
+      - logins.json
+images:
+  - name: ghcr.io/bry-guy/openshell-oauth-middleware
+    # Set by .github/workflows/publish.yml.
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
