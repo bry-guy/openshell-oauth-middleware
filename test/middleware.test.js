@@ -49,9 +49,9 @@ function token(claims, key = privateKey) {
   return `${head}.${body}.${sign(null, Buffer.from(`${head}.${body}`), key).toString("base64url")}`;
 }
 
-async function harness(t, { placeholders = async () => PH, store = async () => {}, auth = jwtVerifier({ key: publicKey.export({ format: "pem", type: "spki" }), gatewayId: "gw1", audience: AUD }) } = {}) {
+async function harness(t, { placeholders = async () => PH, store = async () => {}, logs = [], auth = jwtVerifier({ key: publicKey.export({ format: "pem", type: "spki" }), gatewayId: "gw1", audience: AUD }) } = {}) {
   const stored = [];
-  const { server, port } = await serve({ address: "127.0.0.1:0", credentials: grpc.ServerCredentials.createInsecure(), logins, auth, log: () => {}, placeholders, store: async (l, real) => { await store(l, real); stored.push([l.name, real]); } });
+  const { server, port } = await serve({ address: "127.0.0.1:0", credentials: grpc.ServerCredentials.createInsecure(), logins, auth, log: m => logs.push(m), storeDelayMs: 50, placeholders, store: async (l, real) => { await store(l, real); stored.push([l.name, real]); } });
   const pkg = loadProto();
   const hooks = new pkg.HttpHooks(`127.0.0.1:${port}`, grpc.credentials.createInsecure());
   const mw = new pkg.SupervisorMiddleware(`127.0.0.1:${port}`, grpc.credentials.createInsecure());
@@ -72,9 +72,13 @@ async function harness(t, { placeholders = async () => PH, store = async () => {
   return { exchange, stored, mw, md };
 }
 
-test("sign-in response: real tokens are stored, the sandbox gets placeholders", async t => {
+const tick = ms => new Promise(r => setTimeout(r, ms));
+
+test("sign-in response: the sandbox gets placeholders, then the real tokens are stored", async t => {
   const h = await harness(t);
   const res = await h.exchange({ body: Buffer.from(JSON.stringify({ access_token: "ya-real", refresh_token: "1//real", expires_in: 3599 })) });
+  assert.equal(h.stored.length, 0, "stored only after the response is out");
+  await tick(150);
   assert.deepEqual(res[0].preflight_result.inspect.whole_body, { max_body_bytes: 65536 });
   const out = JSON.parse(Buffer.from(res[1].whole_body_result.replacement));
   assert.equal(out.access_token, PH.access);
@@ -91,7 +95,7 @@ test("other paths pass through unread", async t => {
   assert.equal(h.stored.length, 0);
 });
 
-test("fails closed: wrong sandbox token, missing placeholders, store failure, unreadable body", async t => {
+test("fails closed: wrong sandbox token, missing placeholders, unreadable body", async t => {
   const body = Buffer.from(JSON.stringify({ access_token: "ya-real" }));
   const blocked = r => r.at(-1).block_delivery?.diagnostics.reason_code;
   const h = await harness(t);
@@ -100,8 +104,15 @@ test("fails closed: wrong sandbox token, missing placeholders, store failure, un
   assert.equal(blocked(await h.exchange({ body: Buffer.from("<html>") })), "unreadable_token_response");
   const h2 = await harness(t, { placeholders: async () => { throw new Error("nope"); } });
   assert.equal(blocked(await h2.exchange({ body })), "placeholders_unavailable");
-  const h3 = await harness(t, { store: async () => { throw new Error("gateway down"); } });
-  assert.equal(blocked(await h3.exchange({ body })), "store_failed");
+});
+
+test("a failed store is logged; the response has already gone out", async t => {
+  const logs = [];
+  const h = await harness(t, { logs, store: async () => { throw new Error("gateway down"); } });
+  const res = await h.exchange({ body: Buffer.from(JSON.stringify({ access_token: "ya-real" })) });
+  assert.ok(res.at(-1).whole_body_result.replacement);
+  await tick(150);
+  assert.match(logs.join("\n"), /storing tokens failed.*gateway down/);
 });
 
 test("Describe and ValidateConfig", async t => {

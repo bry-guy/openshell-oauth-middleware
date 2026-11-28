@@ -14,7 +14,7 @@ Each login has a gateway provider with two credentials, an access token and a re
 
 | Step | What happens |
 |---|---|
-| Sign-in | The CLI exchanges its authorization code at the token endpoint. The response passes through the middleware (an OpenShell supervisor middleware, HTTP response hook), which stores the real tokens in the provider (`openshell provider update --wait`) and replaces them in the body with that sandbox's placeholders. |
+| Sign-in | The CLI exchanges its authorization code at the token endpoint. The response passes through the middleware (an OpenShell supervisor middleware, HTTP response hook), which replaces the real tokens in the body with that sandbox's placeholders and, once the response has gone out (2 s later), stores the real tokens in the provider (`openshell provider update --wait`). Storing first would change the sandbox's settings while the response is still in flight, and the supervisor would close that connection. A failed store is only logged; the sandbox then signs in again. |
 | API calls | The CLI sends `Authorization: Bearer <placeholder>`; the sandbox supervisor puts the real access token in, only for the hosts the provider's profile lists. |
 | Refresh | The CLI posts its refresh token (the placeholder) to the token endpoint; the profile's `request_body_credential_rewrite` makes the supervisor put the real one in. The response goes through the middleware like a sign-in. |
 

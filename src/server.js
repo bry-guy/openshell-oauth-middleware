@@ -44,8 +44,8 @@ export function jwtVerifier({ key, gatewayId, audience, now = () => Date.now() /
 }
 
 // logins: parseLogins output. placeholders(context, login) -> {access, refresh} for that sandbox. store(login, real)
-// saves the real tokens. auth(metadata) -> claims, or null to run without authentication.
-export function middlewareService({ logins, placeholders, store, auth = null, log = console.log }) {
+// saves the real tokens. auth(metadata) -> claims, or null to run without authentication. storeDelayMs: see below.
+export function middlewareService({ logins, placeholders, store, auth = null, log = console.log, storeDelayMs = 2000 }) {
   const pkg = loadProto();
   const check = (call, sandboxId) => {
     if (!auth) return;
@@ -103,8 +103,12 @@ export function middlewareService({ logins, placeholders, store, auth = null, lo
             try { ph = await placeholders(context, login); } catch (e) { log(`oauth-middleware: ${login.name}: no placeholders for sandbox ${context.sandbox}: ${e.message}`); return block("placeholders unavailable", "placeholders_unavailable"); }
             try { swapped = swapTokens(event.whole_body.data, ph); } catch (e) { return block(e.message, "unreadable_token_response"); }
             if (!swapped) return end({ whole_body_result: { unchanged: {} } });
-            try { await store(login, swapped.real); } catch (e) { log(`oauth-middleware: ${login.name}: storing tokens failed: ${e.message}`); return block("could not store tokens", "store_failed"); }
-            log(`oauth-middleware: ${login.name}: stored ${Object.keys(swapped.real).join(" and ")} token for sandbox ${context.sandbox}`);
+            // Store only after the response has gone out: a provider update changes the sandbox's settings, and the
+            // supervisor then closes connections still in flight, this one included (the client sees EOF).
+            const { name } = login, sandbox = context.sandbox, real = swapped.real;
+            setTimeout(() => store(login, real).then(
+              () => log(`oauth-middleware: ${name}: stored ${Object.keys(real).join(" and ")} token for sandbox ${sandbox}`),
+              e => log(`oauth-middleware: ${name}: storing tokens failed, the sandbox must sign in again: ${e.message}`)), storeDelayMs).unref?.();
             return end({ whole_body_result: { replacement: swapped.body, header_mutations: [] } });
           }
           if (event.session_end) { done = true; call.end(); }
