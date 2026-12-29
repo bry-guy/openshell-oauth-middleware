@@ -87,6 +87,16 @@ test("sign-in response: the sandbox gets placeholders, then the real tokens are 
   assert.deepEqual(h.stored, [["acme", { access: "ya-real", refresh: "1//real" }]]);
 });
 
+test("rapid token responses coalesce into one store with latest access and preserved refresh", async t => {
+  const h = await harness(t);
+  await h.exchange({ body: Buffer.from(JSON.stringify({ access_token: "ya-bootstrap", refresh_token: "1//real" })) });
+  await h.exchange({ body: Buffer.from(JSON.stringify({ access_token: "ya-userinfo" })) });
+  await h.exchange({ body: Buffer.from(JSON.stringify({ access_token: "ya-cloudcode" })) });
+  assert.equal(h.stored.length, 0);
+  await tick(150);
+  assert.deepEqual(h.stored, [["acme", { access: "ya-cloudcode", refresh: "1//real" }]]);
+});
+
 test("other paths pass through unread", async t => {
   const h = await harness(t);
   const res = await h.exchange({ target: { ...target, path: "/userinfo" }, body: Buffer.from("{}") });

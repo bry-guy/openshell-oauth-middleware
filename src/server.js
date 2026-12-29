@@ -45,7 +45,7 @@ export function jwtVerifier({ key, gatewayId, audience, now = () => Date.now() /
 
 // logins: parseLogins output. placeholders(context, login) -> {access, refresh} for that sandbox. store(login, real)
 // saves the real tokens. auth(metadata) -> claims, or null to run without authentication. storeDelayMs: see below.
-export function middlewareService({ logins, placeholders, store, auth = null, log = console.log, storeDelayMs = 2000 }) {
+export function middlewareService({ logins, placeholders, store, auth = null, log = console.log, storeDelayMs = 500 }) {
   const pkg = loadProto();
   const check = (call, sandboxId) => {
     if (!auth) return;
@@ -53,6 +53,23 @@ export function middlewareService({ logins, placeholders, store, auth = null, lo
     if (sandboxId !== undefined && (claims.caller_kind !== "supervisor" || claims.sandbox_id !== sandboxId)) throw new Error("token is not from this sandbox");
   };
   const unauthenticated = (cb, e) => cb({ code: grpc.status.UNAUTHENTICATED, message: e.message });
+  // Coalesce rapid token responses for the same provider (e.g. a unified-session exchange followed immediately by
+  // downscoped refreshes) into one provider update carrying the latest access and refresh tokens.
+  const pendingStores = new Map();
+  const scheduleStore = (login, sandbox, real) => {
+    const prev = pendingStores.get(login.provider);
+    if (prev) clearTimeout(prev.timer);
+    const merged = { ...(prev?.real || {}), ...real };
+    const timer = setTimeout(() => {
+      pendingStores.delete(login.provider);
+      store(login, merged).then(
+        () => log(`oauth-middleware: ${login.name}: stored ${Object.keys(merged).join(" and ")} token for sandbox ${sandbox}`),
+        e => log(`oauth-middleware: ${login.name}: storing tokens failed, the sandbox must sign in again: ${e.message}`),
+      );
+    }, storeDelayMs);
+    timer.unref?.();
+    pendingStores.set(login.provider, { real: merged, timer });
+  };
 
   const supervisorMiddleware = {
     Describe(call, cb) {
@@ -105,10 +122,7 @@ export function middlewareService({ logins, placeholders, store, auth = null, lo
             if (!swapped) return end({ whole_body_result: { unchanged: {} } });
             // Store only after the response has gone out: a provider update changes the sandbox's settings, and the
             // supervisor then closes connections still in flight, this one included (the client sees EOF).
-            const { name } = login, sandbox = context.sandbox, real = swapped.real;
-            setTimeout(() => store(login, real).then(
-              () => log(`oauth-middleware: ${name}: stored ${Object.keys(real).join(" and ")} token for sandbox ${sandbox}`),
-              e => log(`oauth-middleware: ${name}: storing tokens failed, the sandbox must sign in again: ${e.message}`)), storeDelayMs).unref?.();
+            scheduleStore(login, context.sandbox, swapped.real);
             return end({ whole_body_result: { replacement: swapped.body, header_mutations: [] } });
           }
           if (event.session_end) { done = true; call.end(); }
